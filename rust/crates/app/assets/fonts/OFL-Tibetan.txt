@@ -1,0 +1,5 @@
+字体：Noto Serif Tibetan Regular
+版权：Copyright 2022 Google LLC. All Rights Reserved.
+
+许可：SIL Open Font License 1.1（正文见同目录 OFL.txt）
+用途：仅为显示 U+0F3A ༺ 与 U+0F3B ༻ 两个藏文符号而做了极小化裁剪（仅保留这两个字形）。

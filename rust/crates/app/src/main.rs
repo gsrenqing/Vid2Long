@@ -12,6 +12,7 @@
 mod dialog;
 mod jobs;
 mod result;
+mod sha256;
 mod theme;
 mod tiles;
 mod updater;
@@ -136,7 +137,8 @@ impl App {
             progress_msg: String::new(),
             force: None,
             result: None,
-            status: "把视频拖进来，或点左上角虚线框选择文件。".into(),
+            status: updater::take_startup_note()
+                .unwrap_or_else(|| "把视频拖进来，或点左上角虚线框选择文件。".into()),
             about: false,
             upd: updater::Updater::new(),
             started: Instant::now(),
@@ -410,6 +412,7 @@ impl App {
                     img.h,
                     img,
                     out.report.clone(),
+                    out.actions.clone(),
                     out.steps.clone(),
                     elapsed,
                     total,
@@ -1209,15 +1212,18 @@ impl App {
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(
-                        "把手机/电脑的滚动录屏、摇拍视频拼成一张长图。\n\
-                         只处理垂直或水平方向的匀速滚动，实拍影像不承诺拼接质量。",
-                    )
-                    .size(12.0)
-                    .color(TEXT_DIM),
+                    egui::RichText::new("把手机/电脑的滚动录屏、摇拍视频拼成一张长图")
+                        .size(12.0)
+                        .color(TEXT_DIM),
                 );
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new("作者：〈格桑仁青〉 & Old Newbie").size(12.0));
+                ui.label(egui::RichText::new("作者：༺格桑仁青༻ & Old Newbie").size(12.0));
+                // 落款：日期由构建期生成（build.rs 注入 V2L_BUILD_DATE），地点固定甘孜藏族自治州
+                ui.label(
+                    egui::RichText::new(format!("{}·甘孜藏族自治州", env!("V2L_BUILD_DATE")))
+                        .size(12.0)
+                        .color(TEXT_DIM),
+                );
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("链接：").size(12.0));
                     if ui.link("gitee.com/oldnewbie/Vid2Long").clicked() {
@@ -1235,8 +1241,35 @@ impl App {
 
                 // ── 在线升级
                 let st = self.upd.state();
-                ui.horizontal(|ui| {
-                    let busy = matches!(st, updater::State::Checking | updater::State::Downloading(_));
+                // 辅助内容（更新说明 / 下载进度 / 失败对策）排在按钮行之上，
+                // 这样「检查更新」那一行永远贴着窗口最下沿。
+                match &st {
+                    updater::State::Newer(_, _, notes, ..) if !notes.is_empty() => {
+                        hint(ui, &format!("更新说明：{notes}"));
+                    }
+                    updater::State::Downloading(p) => {
+                        ui.add(
+                            egui::ProgressBar::new(*p)
+                                .desired_width(380.0)
+                                .show_percentage(),
+                        );
+                        hint(ui, "下载完成后可选择「立即安装并重启」");
+                    }
+                    updater::State::Failed(_) => {
+                        if ui.button("打开主仓手动下载").clicked() {
+                            updater::open_url(updater::GITEE_HOME);
+                        }
+                    }
+                    _ => {}
+                }
+                ui.add_space(6.0);
+
+                // 最下一行：按钮与状态文字同一行（文字过长时自动折行，不撑宽窗口）
+                ui.horizontal_wrapped(|ui| {
+                    let busy = matches!(
+                        st,
+                        updater::State::Checking | updater::State::Downloading(_)
+                    );
                     if ui
                         .add_enabled(!busy, egui::Button::new("检查更新"))
                         .clicked()
@@ -1271,36 +1304,14 @@ impl App {
                             }
                         }
                     }
-                    if matches!(st, updater::State::Downloading(_)) && ui.button("取消下载").clicked()
+                    if matches!(st, updater::State::Downloading(_))
+                        && ui.button("取消下载").clicked()
                     {
                         self.upd.cancel_download();
                     }
+                    let (txt, color) = self.upd.summary();
+                    ui.label(egui::RichText::new(txt).size(11.5).color(color));
                 });
-                // 状态文字单独一行并自动换行，避免「检查更新失败…主仓：…」把窗口横向撑开
-                let (txt, color) = self.upd.summary();
-                ui.add(
-                    egui::Label::new(egui::RichText::new(txt).size(11.5).color(color)).wrap(),
-                );
-
-                match st {
-                    updater::State::Newer(_, _, notes) if !notes.is_empty() => {
-                        hint(ui, &format!("更新说明：{notes}"));
-                    }
-                    updater::State::Downloading(p) => {
-                        ui.add(
-                            egui::ProgressBar::new(p)
-                                .desired_width(380.0)
-                                .show_percentage(),
-                        );
-                        hint(ui, "下载完成后可选择「立即安装并重启」");
-                    }
-                    updater::State::Failed(_) => {
-                        if ui.button("打开主仓手动下载").clicked() {
-                            updater::open_url(updater::GITEE_HOME);
-                        }
-                    }
-                    _ => {}
-                }
             });
         self.about = open;
     }

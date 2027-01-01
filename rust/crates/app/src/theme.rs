@@ -25,16 +25,30 @@ pub const WARN_ORANGE: Color32 = Color32::from_rgb(180, 120, 30);
 /// 许可：SIL Open Font License 1.1（`assets/fonts/OFL.txt`）。
 const CJK_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Regular.subset.ttf");
 
+/// 只有 ༺ (U+0F3A) 与 ༻ (U+0F3B) 两个字形的极小字体（2.9 KB）。
+///
+/// 为什么要单独一份：GB2312 子集里没有藏文区（U+0F00–U+0FFF），egui 又不会自己去找
+/// 系统字体，缺字就整块消失 —— 署名「༺格桑仁青༻」两边的「小翅膀」就是这么丢的。
+/// 做法是把 Noto Serif Tibetan 裁到只剩这两个字形（SIL OFL 1.1，许可见
+/// `assets/fonts/OFL-Tibetan.txt`），挂在回退链末尾，只有主字体没有的字才用到它。
+const TIB_FONT: &[u8] = include_bytes!("../assets/fonts/TibetanWings.subset.ttf");
+
 pub fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts
         .font_data
         .insert("cjk".to_owned(), egui::FontData::from_static(CJK_FONT));
+    fonts
+        .font_data
+        .insert("tib".to_owned(), egui::FontData::from_static(TIB_FONT));
     if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         f.insert(0, "cjk".to_owned());
+        // 回退链：cjk → egui 自带 → tib。顺序不能提前，否则拉丁字母会被藏文字体抢走。
+        f.push("tib".to_owned());
     }
     if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
         f.push("cjk".to_owned());
+        f.push("tib".to_owned());
     }
     ctx.set_fonts(fonts);
 }

@@ -8,8 +8,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-fn find_windres() -> Option<PathBuf> {
-    let mut cands: Vec<PathBuf> = Vec::new();
+fn find_windres() -> Option<PathBuf> {    let mut cands: Vec<PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("V2L_WINDRES") {
         cands.push(PathBuf::from(p));
     }
@@ -28,11 +27,51 @@ fn find_windres() -> Option<PathBuf> {
     None
 }
 
+/// 关于窗落款日期，形如「2027年1月1日」。
+///
+/// 优先取 `V2L_BUILD_DATE`（`tools/build.ps1` 会传当天日期），否则按北京时间算当天。
+fn build_date_stamp() -> String {
+    if let Ok(v) = std::env::var("V2L_BUILD_DATE") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // 北京时间固定 +08:00：本机与目标用户都在中国，不为此引入时区库。
+    let days = (secs + 8 * 3600) / 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!("{y}年{m}月{d}日")
+}
+
+/// 天数 → (年,月,日)，Howard Hinnant 的 `civil_from_days`，不依赖 chrono。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-env-changed=V2L_WINDRES");
     println!("cargo:rerun-if-env-changed=V2L_GCC");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+    println!("cargo:rerun-if-env-changed=V2L_BUILD_DATE");
+
+    // 关于窗落款日期：构建期求值一次，运行时不再变化（不会出现「昨天构建、今天显示今天」）。
+    // tools/build.ps1 会把当天日期塞进 V2L_BUILD_DATE，保证「发版那天」就是落款那天；
+    // 直接 cargo build 时按北京时间（UTC+8）自己算。
+    println!("cargo:rustc-env=V2L_BUILD_DATE={}", build_date_stamp());
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

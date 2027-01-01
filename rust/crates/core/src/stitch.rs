@@ -165,6 +165,11 @@ pub struct KeepBands {
 pub struct StitchOutcome {
     pub canvas: Canvas,
     pub report: QualityReport,
+    /// 正常跑完的「处理动作」记录（横版转向、固定条保留、真像素补齐、反向补行…）。
+    ///
+    /// 与 `report` 分开：这些是**预期行为**，混进橙色「N 项提示」会让用户对提示脱敏，
+    /// 真正「内容可能缺失」的告警反而被淹掉（DP 复审 #10）。
+    pub actions: Vec<String>,
     pub steps: Vec<StepLog>,
     /// 内核对齐所用的内容宽度（= 选区宽）
     pub width: u32,
@@ -1859,12 +1864,15 @@ pub fn stitch(
         out_w = nw as u32;
     }
 
+    // 两类记录分开：`reasons` 只装「内容可能缺失 / 可能错位」的真告警，
+    // 正常动作（转向、保条、补像素、反补行、投票改写）走 `actions`，界面上是灰字。
     let mut reasons: Vec<String> = Vec::new();
+    let mut actions: Vec<String> = Vec::new();
     if rot != Rotation::None {
-        reasons.push("横版：每帧先转 90° 参与拼接，成品已转回横版".to_string());
+        actions.push("横版：每帧先转 90° 参与拼接，成品已转回横版".to_string());
     }
     if skipped > 0 {
-        reasons.push(format!(
+        actions.push(format!(
             "开头有 {:.1} 秒画面在别的页面（检测到镜头切换），已从切换处开始拼接",
             skipped as f64 / fps
         ));
@@ -1875,7 +1883,7 @@ pub fn stitch(
         ));
     }
     if outlier_fixed > 0 {
-        reasons.push(format!("{outlier_fixed} 步位移明显偏离前后文，已按邻域中位修正"));
+        actions.push(format!("{outlier_fixed} 步位移明显偏离前后文，已按邻域中位修正"));
     }
     if let Some(kb) = keep_bands {
         // 横版：旋转坐标里的上下条落在滚动轴两端，逆旋转之后就是横版长图的左右两端。
@@ -1897,19 +1905,19 @@ pub fn stitch(
                 kb.side_top, kb.side_bot
             ));
         }
-        reasons.push(format!(
+        actions.push(format!(
             "边缘固定元素不参与拼接：{}；成品里各保留一次（顶取第一帧、底取最后一帧）",
             parts.join("、")
         ));
     }
     if reverse_ok > 0 {
-        reasons.push(format!("{reverse_ok} 步为反向运动，已向画布顶部补行"));
+        actions.push(format!("{reverse_ok} 步为反向运动，已向画布顶部补行"));
     }
     if via_block > 0 {
-        reasons.push(format!("{via_block} 步经小块投票改写位移（周期宫格）"));
+        actions.push(format!("{via_block} 步经小块投票改写位移（周期宫格）"));
     }
     if reverse > 0 {
-        reasons.push(format!("{reverse} 步方向反转（回滚到已拍区域），已跳过以免重复"));
+        actions.push(format!("{reverse} 步方向反转（回滚到已拍区域），已跳过以免重复"));
     }
     if low_conf > 0 {
         reasons.push(format!("{low_conf} 步位移置信度不足 {:.2}，已跳过", opts.conf_thr));
@@ -1924,7 +1932,7 @@ pub fn stitch(
         reasons.push(format!("{decode_fail} 帧解码失败，已跳过"));
     }
     if let Some(m) = &fixed_mask {
-        reasons.push(format!(
+        actions.push(format!(
             "识别出压在画面上的固定元素（占内容区 {:.1}%）：不写入该处像素，改用同一内容行在别处的真像素补齐",
             100.0 * m.mean()
         ));
@@ -1954,6 +1962,7 @@ pub fn stitch(
     Ok(StitchOutcome {
         canvas,
         report,
+        actions,
         steps,
         width: out_w,
         top_cut: top,
@@ -2566,7 +2575,13 @@ mod tests {
                 "画布第 {y} 行应等于源图第 {sy} 行"
             );
         }
-        assert!(matches!(out.report, QualityReport::Warn(_)), "{:?}", out.report);
+        assert!(matches!(out.report, QualityReport::Ok), "{:?}", out.report);
+        // 反向补行属于「预期处理动作」，报告不再把它算作提示（报告分级：actions / warnings）
+        assert!(
+            out.actions.iter().any(|a| a.contains("反向运动")),
+            "actions={:?}",
+            out.actions
+        );
     }
 
     #[test]

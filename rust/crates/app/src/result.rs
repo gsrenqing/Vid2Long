@@ -37,6 +37,8 @@ pub struct ResultView {
     rgb: Arc<Vec<u8>>,
     tiles: Tiles,
     report: QualityReport,
+    /// 正常处理动作（灰字列在质量面板里，不算「提示」）
+    actions: Vec<String>,
     steps: Vec<StepLog>,
     elapsed: f32,
     total_frames: u32,
@@ -66,6 +68,7 @@ impl ResultView {
         h: u32,
         img: ColorImage,
         report: QualityReport,
+        actions: Vec<String>,
         steps: Vec<StepLog>,
         elapsed: f32,
         total_frames: u32,
@@ -86,6 +89,7 @@ impl ResultView {
             rgb,
             tiles,
             report,
+            actions,
             steps,
             elapsed,
             total_frames,
@@ -223,7 +227,7 @@ impl ResultView {
         }
     }
 
-    /// 接缝检查的行：报告条目 + 跳过的帧
+    /// 接缝检查的行：报告条目 + 正常处理动作 + 跳过的帧
     fn seams(&self) -> Vec<(char, String, Color32)> {
         let mut out: Vec<(char, String, Color32)> = Vec::new();
         match &self.report {
@@ -234,6 +238,10 @@ impl ResultView {
                 }
             }
             QualityReport::Failed(s) => out.push(('×', s.clone(), DANGER)),
+        }
+        // 正常处理动作走灰字「·」：它们不是问题，只是「程序替你做了什么」
+        for a in &self.actions {
+            out.push(('·', a.clone(), TEXT_DIM));
         }
         for st in self.steps.iter().filter(|s| !s.accepted).take(12) {
             out.push((

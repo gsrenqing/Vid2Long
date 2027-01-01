@@ -165,7 +165,7 @@ impl StitchJob {
         let cancel = CancelToken::new();
         let s2 = shared.clone();
         let c2 = cancel.clone();
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("stitch".into())
             .spawn(move || {
                 let r = run(p, &s2, &c2);
@@ -176,8 +176,16 @@ impl StitchJob {
                 g.pct = if matches!(r, JobEvent::Done(..)) { 100.0 } else { g.pct };
                 g.finished_at = Some(Instant::now());
                 g.event = Some(r);
-            })
-            .expect("起拼接线程失败");
+            });
+        // 线程起不来（系统句柄耗尽等）不能 panic 掉整个界面：写一条失败事件让 UI 照常报错
+        if let Err(e) = handle {
+            if let Ok(mut g) = shared.lock() {
+                g.finished_at = Some(Instant::now());
+                g.event = Some(JobEvent::Failed(format!(
+                    "无法创建拼接线程（{e}），请关掉一些程序后重试"
+                )));
+            }
+        }
         Self {
             shared,
             cancel,

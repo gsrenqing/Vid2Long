@@ -45,14 +45,17 @@ pub const GITHUB_HOME_SHOW: &str = "https://github.com/gsrenqing/Vid2Long";
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
+/// 启动提示（上次升级的结局）：`cleanup_leftovers` 写、`App::new` 取一次
+static STARTUP_NOTE: Mutex<Option<String>> = Mutex::new(None);
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Idle,
     Checking,
     /// 已是最新
     Latest,
-    /// 有新版本：版本号、下载地址、说明
-    Newer(String, String, String),
+    /// 有新版本：版本号、下载地址、说明、清单给出的 SHA-256、清单给出的字节数
+    Newer(String, String, String, String, u64),
     /// 下载中（0~1）
     Downloading(f32),
     /// 已下载到本地，等用户决定装还是另存
@@ -107,7 +110,7 @@ impl Updater {
                 let s = match r {
                     Ok(m) => {
                         if version_gt(&m.version, CURRENT) {
-                            State::Newer(m.version, m.url, m.notes)
+                            State::Newer(m.version, m.url, m.notes, m.sha256, m.size)
                         } else {
                             State::Latest
                         }
@@ -122,7 +125,7 @@ impl Updater {
 
     /// 开始下载（后台线程，带进度与取消）
     pub fn download(&mut self) {
-        let State::Newer(ver, url, _) = self.state() else {
+        let State::Newer(ver, url, _, sha, size) = self.state() else {
             return;
         };
         if self.dl_running {
@@ -143,7 +146,7 @@ impl Updater {
         std::thread::Builder::new()
             .name("update-download".into())
             .spawn(move || {
-                let r = http_download(&url, &dest, &pct, &cancel);
+                let r = http_download(&url, &dest, &pct, &cancel, &sha, size);
                 let s = match r {
                     Ok(_) => State::Downloaded(dest.clone()),
                     Err(e) => State::Failed(e),
@@ -189,7 +192,7 @@ impl Updater {
             State::Idle => ("尚未检查".into(), TEXT_DIM),
             State::Checking => ("检查中…".into(), TEXT_DIM),
             State::Latest => (format!("已是最新 v{CURRENT}"), OK_GREEN),
-            State::Newer(v, _, _) => (format!("发现新版本 v{v}"), WARN_ORANGE),
+            State::Newer(v, _, _, _, _) => (format!("发现新版本 v{v}"), WARN_ORANGE),
             State::Downloading(_) => ("下载中…".into(), TEXT_DIM),
             State::Downloaded(_) => ("下载完成".into(), OK_GREEN),
             State::Failed(e) => (e, DANGER),
@@ -197,7 +200,7 @@ impl Updater {
     }
 
     pub fn open_download(&self) {
-        if let State::Newer(_, url, _) = self.state() {
+        if let State::Newer(_, url, _, _, _) = self.state() {
             open_url(&url);
         }
     }
@@ -227,7 +230,9 @@ pub fn install(new_exe: &Path) -> Result<(), String> {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "app".into());
-        let backup = cur_dir.join(format!("{stem}.old-{pid}.exe"));
+        // 备份名固定、带本程序专属前缀：清理时只认这种名字，绝不按 ".old-" 泛匹配
+        // （DP 复审 #3：旧实现会删掉同目录里 `backup.old-1.exe` 这类用户的文件）
+        let backup = cur_dir.join(format!(".v2l-update-previous-{stem}.exe"));
         let _ = std::fs::remove_file(&backup);
         // 运行中的 exe 允许改名（不允许删除），这是整条链路的支点
         std::fs::rename(&cur, &backup).map_err(|e| format!("旧程序改名失败：{e}"))?;
@@ -235,52 +240,167 @@ pub fn install(new_exe: &Path) -> Result<(), String> {
             let _ = std::fs::rename(&backup, &cur); // 回滚，别把用户的程序弄丢
             return Err(format!("写入新版失败（已回滚）：{e}"));
         }
-        let _ = std::process::Command::new(&cur).spawn();
-        return Ok(());
+        // 复制也可能「成功但不完整」（盘满、杀软截断），对一下字节数
+        let want = std::fs::metadata(new_exe).map(|m| m.len()).unwrap_or(0);
+        let got = std::fs::metadata(&cur).map(|m| m.len()).unwrap_or(0);
+        if want == 0 || got != want {
+            let _ = std::fs::remove_file(&cur);
+            let _ = std::fs::rename(&backup, &cur);
+            return Err(format!("新版写入不完整（{got}/{want} 字节），已回滚到旧版"));
+        }
+        // 关键一步：真的把新版拉起来。起不来就回滚，绝不「报告成功」然后退出
+        // （DP 复审 #4：旧实现忽略 spawn 的返回值，用户遇到的是「新版没起来、旧版也没了」）
+        match std::process::Command::new(&cur).spawn() {
+            Ok(_) => {
+                // 留一份「本次已升级」的提示，让新版首启能说清楚
+                let _ = std::fs::write(
+                    cur_dir.join(".v2l-update-ok.txt"),
+                    format!("已从 v{CURRENT} 升级到新版"),
+                );
+                Ok(())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&cur);
+                let _ = std::fs::rename(&backup, &cur);
+                Err(format!("新版启动失败（{e}），已回滚到旧版"))
+            }
+        }
+    } else {
+        // 受保护目录：等本进程退出后复制覆盖，再启动新版
+        let q = |p: &Path| p.display().to_string().replace('\'', "''");
+        let marker = cur_dir.join(".v2l-update-failed.txt");
+        let script = format!(
+            "$ErrorActionPreference='Stop';\
+             while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 300 }};\
+             $ok=$false; $i=0; while ($i -lt 60) {{ \
+               try {{ Copy-Item -LiteralPath '{new}' -Destination '{cur}' -Force -ErrorAction Stop; $ok=$true; break }} \
+               catch {{ $i++; Start-Sleep -Seconds 1 }} }};\
+             if (-not $ok) {{ \"复制 60 次都没成功（可能被杀软拦截或文件被占用）\" | Set-Content -LiteralPath '{marker}' -Encoding UTF8 }};\
+             Start-Process -FilePath '{cur}';\
+             if ($ok) {{ Remove-Item -LiteralPath '{new}' -Force }}",
+            pid = pid,
+            new = q(new_exe),
+            cur = q(&cur),
+            marker = q(&marker)
+        );
+        run_elevated_ps(&script).map_err(|e| {
+            format!(
+                "程序在受保护目录里，需要管理员权限才能替换（{e}）。\
+                 也可以「另存到我指定位置」后手动替换。"
+            )
+        })
     }
-
-    // 受保护目录：等本进程退出后复制覆盖，再启动新版
-    let q = |p: &Path| p.display().to_string().replace('\'', "''");
-    let script = format!(
-        "$ErrorActionPreference='SilentlyContinue';\
-         while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 300 }};\
-         $i=0; while ($i -lt 60) {{ \
-           try {{ Copy-Item -LiteralPath '{new}' -Destination '{cur}' -Force -ErrorAction Stop; break }} \
-           catch {{ $i++; Start-Sleep -Seconds 1 }} }};\
-         Start-Process -FilePath '{cur}';\
-         Remove-Item -LiteralPath '{new}' -Force",
-        pid = pid,
-        new = q(new_exe),
-        cur = q(&cur)
-    );
-    run_elevated_ps(&script).map_err(|e| {
-        format!(
-            "程序在受保护目录里，需要管理员权限才能替换（{e}）。\
-             也可以「另存到我指定位置」后手动替换。"
-        )
-    })
 }
 
-/// 清掉上次升级留下的 *.old-<pid>.exe 与下载残留（程序启动时调用）
+/// 清掉上次升级留下的自身残留（程序启动时调用）
+///
+/// 只认本程序专属命名（见 `is_own_previous` / `is_own_download` / `is_legacy_own_backup`），
+/// 同目录的其它 exe 一律不碰：绿色软件不该动用户的任何别的文件。
 pub fn cleanup_leftovers() {
     let Ok(cur) = std::env::current_exe() else {
         return;
     };
     let Some(dir) = cur.parent() else { return };
+    let self_name = cur
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let self_stem = cur
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // 1) 上次升级的结局：先在目录里留了标记，读一次当启动提示，然后清掉标记
+    for (marker, prefix) in [
+        (".v2l-update-failed.txt", "上次升级未完成："),
+        (".v2l-update-ok.txt", ""),
+    ] {
+        let p = dir.join(marker);
+        if let Ok(t) = std::fs::read_to_string(&p) {
+            let t = t.trim_start_matches('\u{feff}').trim().to_string();
+            if !t.is_empty() && !prefix.is_empty() {
+                if let Ok(mut g) = STARTUP_NOTE.lock() {
+                    *g = Some(format!("{prefix}{t}"));
+                }
+            }
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
+    // 2) 只删「本程序自己留下」的残留：固定前缀 + 严格后缀，且只碰普通文件。
+    //
+    // 旧实现用 `low.contains(".old-") && ends_with(".exe")` 泛匹配，同目录里
+    // `backup.old-1.exe` 这类用户自己的程序会被静默删掉（DP 复审 #3）。
+    // 现在的规则必须能与自身名字对上，别人怎么命名都碰不到。
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
-    let self_name = cur.file_name().map(|s| s.to_string_lossy().to_string());
     for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        let low = name.to_lowercase();
-        let stale_old = low.contains(".old-") && low.ends_with(".exe");
-        let stale_new = low.starts_with("v2l-") && low.ends_with(".new.exe");
-        let stale_cmd = low.starts_with(".v2l-replace-") && low.ends_with(".cmd");
-        if stale_old || stale_new || stale_cmd {
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_file() {
+            continue; // 不碰目录，也不跟符号链接/重解析点较劲
+        }
+        let low = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if low == self_name {
+            continue;
+        }
+        let own = is_own_previous(&low)
+            || is_own_download(&low)
+            || is_own_replace_script(&low)
+            || is_legacy_own_backup(&low, &self_stem);
+        if own {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// 启动提示（上次升级失败等），`App::new` 取一次就清空
+pub fn take_startup_note() -> Option<String> {
+    STARTUP_NOTE.lock().ok().and_then(|mut g| g.take())
+}
+
+/// `.v2l-update-previous-<任意>.exe`：可写目录升级时挪走旧版的固定名
+fn is_own_previous(low: &str) -> bool {
+    low.starts_with(".v2l-update-previous-") && low.ends_with(".exe")
+}
+
+/// `v2l-<版本>.new.exe`：下载候在这里的升级包，版本段必须是纯数字点
+fn is_own_download(low: &str) -> bool {
+    let Some(rest) = low.strip_prefix("v2l-") else {
+        return false;
+    };
+    let Some(ver) = rest.strip_suffix(".new.exe") else {
+        return false;
+    };
+    is_safe_version(ver)
+}
+
+/// `.v2l-replace-<pid>.cmd`：v2.7 之前留下的替换脚本
+fn is_own_replace_script(low: &str) -> bool {
+    let Some(rest) = low.strip_prefix(".v2l-replace-") else {
+        return false;
+    };
+    let Some(num) = rest.strip_suffix(".cmd") else {
+        return false;
+    };
+    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 旧版（≤2.6.8）留下的 `{本程序名}.old-<pid>.exe`：名字里带着本程序的 stem 才算自己的
+fn is_legacy_own_backup(low: &str, self_stem: &str) -> bool {
+    if self_stem.is_empty() {
+        return false;
+    }
+    let Some(rest) = low.strip_prefix(self_stem) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(".old-") else {
+        return false;
+    };
+    let Some(pid) = rest.strip_suffix(".exe") else {
+        return false;
+    };
+    !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// 另存：把已下载的新版复制到用户选的路径，并打开所在文件夹
@@ -387,6 +507,11 @@ struct Manifest {
     version: String,
     url: String,
     notes: String,
+    /// 清单给出的 SHA-256（64 位小写十六进制）。**必填**：
+    /// HTTPS 只保证「传输没被换」，SHA-256 才保证「下到的确实是清单点名的那个文件」。
+    sha256: String,
+    /// 清单给出的精确字节数（0 = 清单没写，下载后只按 sha256 判）
+    size: u64,
 }
 
 /// 先 Gitee 再 GitHub，两个都失败就给一句人话 + 主仓地址
@@ -441,13 +566,92 @@ fn file_url_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(p))
 }
 
-/// 极简 JSON 取值：升级清单只有三个字符串字段，不值得为此引一个 JSON 库
+/// 极简 JSON 取值：升级清单只有几个字符串/数字字段，不值得为此引一个 JSON 库
+///
+/// 这里同时做**输入校验**（DP 复审 #2）：清单是远端内容，任何一个字段都可能是错的，
+/// 甚至可能是被篡改的。校验不过就当「清单格式不对」，绝不带着可疑值往下走。
 fn parse_manifest(s: &str) -> Option<Manifest> {
+    let version = json_str(s, "version")?;
+    if !is_safe_version(&version) {
+        return None; // 版本号要拼进文件名，必须严格
+    }
+    let url = json_str(s, "url")?;
+    if !url_allowed(&url) {
+        return None; // 只认白名单域名或本地 file://（自测）
+    }
+    let sha256 = json_str(s, "sha256")?;
+    if !is_hex64(&sha256) {
+        return None; // 没有可用的哈希就不升级
+    }
     Some(Manifest {
-        version: json_str(s, "version")?,
-        url: json_str(s, "url")?,
+        version,
+        url,
         notes: json_str(s, "notes").unwrap_or_default(),
+        sha256: sha256.to_ascii_lowercase(),
+        size: json_num(s, "size").unwrap_or(0),
     })
+}
+
+/// 版本号白名单：`2.6.8` 这种 1～3 段纯数字，每段 ≤4 位。
+/// 它会被拼成 `v2l-<ver>.new.exe`，放任远端字符串就是路径注入。
+fn is_safe_version(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return false;
+    }
+    parts
+        .iter()
+        .all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// 下载地址白名单：https + 可信域名（Gitee / GitHub 及其静态资源域）。
+/// `file://` 只留给自己本地演练（设 `V2L_UPDATE_MANIFEST` 时才会用到）。
+fn url_allowed(url: &str) -> bool {
+    if url.starts_with("file://") {
+        return std::env::var("V2L_UPDATE_MANIFEST").is_ok();
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@') // 去掉可能存在的 user@host
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    host_allowed(&host)
+}
+
+fn host_allowed(host: &str) -> bool {
+    matches!(
+        host,
+        "gitee.com" | "www.gitee.com" | "github.com" | "objects.githubusercontent.com"
+    ) || host.ends_with(".githubusercontent.com")
+        || host.ends_with(".gitee.com")
+}
+
+fn json_num(s: &str, key: &str) -> Option<u64> {
+    let k = format!("\"{key}\"");
+    let i = s.find(&k)? + k.len();
+    let rest = &s[i..];
+    let c = rest.find(':')? + 1;
+    let rest = rest[c..].trim_start();
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    rest[..end].parse().ok()
 }
 
 fn json_str(s: &str, key: &str) -> Option<String> {
@@ -634,13 +838,40 @@ fn http_get(url: &str) -> Result<String, String> {
     String::from_utf8(body).map_err(|_| "清单不是 UTF-8".into())
 }
 
+/// 内容校验：字节数（清单给了就比）+ SHA-256（必比）。失败时由调用方删文件。
+fn verify_download(path: &Path, expect_sha: &str, expect_size: u64) -> Result<(), String> {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if expect_size > 0 && size != expect_size {
+        return Err(format!(
+            "下载大小不对（清单 {expect_size} 字节，实际 {size} 字节），已丢弃"
+        ));
+    }
+    let got = crate::sha256::file_hex(path)?;
+    if !got.eq_ignore_ascii_case(expect_sha) {
+        return Err(format!(
+            "内容校验失败（SHA-256 应为 {expect_sha}，实为 {got}），已丢弃"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_and_keep(tmp: &Path, expect_sha: &str, expect_size: u64) -> Result<(), String> {
+    if let Err(e) = verify_download(tmp, expect_sha, expect_size) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// 流式下载到文件：每 64KB 更新一次百分比，随时可取消
 #[cfg(windows)]
-fn http_download(
+pub(crate) fn http_download(
     url: &str,
     dest: &Path,
     pct: &AtomicU32,
     cancel: &AtomicBool,
+    expect_sha: &str,
+    expect_size: u64,
 ) -> Result<u64, String> {
     use windows_sys::Win32::Networking::WinHttp::*;
 
@@ -655,6 +886,7 @@ fn http_download(
         }
         let tmp = dest.with_extension("part");
         std::fs::write(&tmp, &bytes).map_err(|e| format!("写盘失败：{e}"))?;
+        verify_and_keep(&tmp, expect_sha, expect_size)?;
         if dest.exists() {
             let _ = std::fs::remove_file(dest);
         }
@@ -741,6 +973,8 @@ fn http_download(
             return Err("下载到的不是 exe".into());
         }
     }
+    // 内容校验：清单里的 sha256（+ 精确字节数）对不上就丢弃，别拿去覆盖用户程序
+    verify_and_keep(&tmp, expect_sha, expect_size)?;
     if dest.exists() {
         let _ = std::fs::remove_file(dest);
     }
@@ -766,4 +1000,114 @@ pub fn dir_writable(dir: &Path) -> bool {
 /// 当前 exe 所在目录
 pub fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(|p| p.to_path_buf())
+}
+
+// ────────────────────────────────────────────────────────── 单测：清单校验与下载内容校验
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ABC_SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn tmp_path(tag: &str) -> PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("v2l-test-{}-{tag}.bin", std::process::id()));
+        p
+    }
+
+    #[test]
+    fn manifest_accepts_well_formed() {
+        let s = r#"{
+            "version": "2.6.8",
+            "url": "https://gitee.com/oldnewbie/Vid2Long/releases/download/v2.6.8/Vid2Long-2.6.8.exe",
+            "notes": "改了什么",
+            "sha256": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+            "size": 17443328
+        }"#;
+        let m = parse_manifest(s).expect("应当解析成功");
+        assert_eq!(m.version, "2.6.8");
+        assert_eq!(m.size, 17_443_328);
+        // 哈希统一转小写，后续比较幂等
+        assert_eq!(m.sha256, ABC_SHA);
+    }
+
+    #[test]
+    fn manifest_rejects_dangerous_or_incomplete() {
+        // 缺 sha256：宁可不升级，也不装没校验的包
+        let no_sha = r#"{"version":"2.7.0","url":"https://gitee.com/x/y/releases/download/v2.7.0/a.exe"}"#;
+        assert!(parse_manifest(no_sha).is_none());
+
+        // sha256 长度不对
+        let short_sha = r#"{"version":"2.7.0","url":"https://gitee.com/x/y/a.exe","sha256":"abc"}"#;
+        assert!(parse_manifest(short_sha).is_none());
+
+        // 版本号可当路径片段：`../` 必须被挡
+        let evil_ver = format!(
+            r#"{{"version":"../../evil","url":"https://gitee.com/x/y/a.exe","sha256":"{ABC_SHA}"}}"#
+        );
+        assert!(parse_manifest(&evil_ver).is_none());
+
+        // 明文 http 不收
+        let plain_http = format!(
+            r#"{{"version":"2.7.0","url":"http://gitee.com/x/y/a.exe","sha256":"{ABC_SHA}"}}"#
+        );
+        assert!(parse_manifest(&plain_http).is_none());
+
+        // 白名单之外的域名不收
+        let stranger = format!(
+            r#"{{"version":"2.7.0","url":"https://example.com/a.exe","sha256":"{ABC_SHA}"}}"#
+        );
+        assert!(parse_manifest(&stranger).is_none());
+    }
+
+    #[test]
+    fn version_whitelist_bounds() {
+        for ok in ["2.6.8", "1.0", "12", "2.10.1234"] {
+            assert!(is_safe_version(ok), "{ok} 应当被接受");
+        }
+        for bad in ["", "2.6.8.1", "2..8", "2.6.", "v2.6.8", "2.12345.0", "2.6.8-x", "../2"] {
+            assert!(!is_safe_version(bad), "{bad} 应当被拒绝");
+        }
+    }
+
+    #[test]
+    fn url_whitelist_covers_both_homes() {
+        assert!(url_allowed(
+            "https://gitee.com/oldnewbie/Vid2Long/releases/download/v2.6.8/Vid2Long-2.6.8.exe"
+        ));
+        assert!(url_allowed(
+            "https://github.com/gsrenqing/Vid2Long/releases/download/v2.6.8/Vid2Long-2.6.8.exe"
+        ));
+        assert!(url_allowed(
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/x"
+        ));
+        assert!(!url_allowed("http://gitee.com/x"));
+        assert!(!url_allowed("https://gitee.com.evil.io/x"));
+        assert!(!url_allowed("https://example.com/x"));
+    }
+
+    #[test]
+    fn verify_download_accepts_and_rejects() {
+        let p = tmp_path("ok");
+        std::fs::write(&p, b"abc").unwrap();
+        // 大小 + 哈希都对
+        assert!(verify_download(&p, ABC_SHA, 3).is_ok());
+        // 清单没写 size（0）时只比哈希
+        assert!(verify_download(&p, ABC_SHA, 0).is_ok());
+        // 大小不符
+        let e = verify_download(&p, ABC_SHA, 4).unwrap_err();
+        assert!(e.contains("下载大小不对"), "{e}");
+        // 哈希不符
+        let e = verify_download(&p, &"0".repeat(64), 3).unwrap_err();
+        assert!(e.contains("内容校验失败"), "{e}");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn verify_and_keep_deletes_bad_file() {
+        let p = tmp_path("bad");
+        std::fs::write(&p, b"abc").unwrap();
+        assert!(verify_and_keep(&p, &"0".repeat(64), 3).is_err());
+        assert!(!p.exists(), "校验失败的文件必须被删掉，不能留给替换流程");
+    }
 }

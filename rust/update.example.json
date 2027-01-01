@@ -1,5 +1,7 @@
 {
-  "version": "2.0.1",
-  "url": "https://gitee.com/oldnewbie/video-to-long-image/releases/download/v2.0.1/视频转长图.exe",
-  "notes": "示例清单：发版时把 version 调高、url 换成新包直链、notes 写清改了什么"
+  "version": "0.0.0",
+  "url": "https://gitee.com/oldnewbie/Vid2Long/releases/download/v0.0.0/Vid2Long-0.0.0.exe",
+  "notes": "清单样例：sha256 必填（64 位十六进制），size 可选但建议填。发版时由 发布/release.ps1 自动生成，不要手改。",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "size": 17443328
 }
