@@ -1,0 +1,13 @@
+[package]
+name = "v2l-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "v2l_core"
+
+# 零依赖：core 要能直接交叉编译到 aarch64-linux-android（计划 §4.1）
+[dependencies]

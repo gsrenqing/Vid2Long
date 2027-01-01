@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/media", "crates/app"]
+# Gate 0 的三个探针是独立小工程，不进正式 workspace（保留以便复现 Gate 0 数据）
+exclude = ["gate0", "gate0ff", "gate0ui"]
+
+[workspace.package]
+version = "2.6.8"
+edition = "2021"
+rust-version = "1.80"
+authors = ["༺格桑仁青༻ & Old Newbie"]
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"      # R2：必须 unwind，abort 不跑 Drop，导出 .part 与更新回滚会失去 RAII 清理
+strip = "symbols"
+
+

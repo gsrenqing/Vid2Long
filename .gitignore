@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller
+build/
+release/
+*.spec.bak
+
+# 本地调试产物
+tests/strip_out/
+tests/bug_out/
+tests/ui_about/
+*.log
+
+# 系统
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 成品 exe 走 Git，不打标记（Gitee 100MB 限制内）
+
+# Rust
+rust/target/
+**/*.rs.bk

@@ -1,0 +1,5 @@
+{
+  "version": "2.6.8",
+  "url": "https://gitee.com/oldnewbie/Vid2Long/releases/download/v2.6.8/Vid2Long-2.6.8.exe",
+  "notes": "v2.6.8：修正 v2.6.x 重写版成图上贯穿全宽的横纹（边缘固定条判出后按 v1.x 口径各加 0.5% 余量，把膜与内容之间的中性灰描边行一并排除）；界面微调（悬浮元素开关标注「（测试功能）」、关于窗版本行改为「Vid2Long v2.6.8」、链接拆成 Gitee/GitHub 两行）；导出图内嵌 Vid2Long 版本号，默认文件名带版本号。"
+}

@@ -1,0 +1,34 @@
+[package]
+name = "v2l-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "v2l_media"
+
+[[bin]]
+name = "devprobe"
+path = "src/bin/devprobe.rs"
+
+[[bin]]
+name = "stitchprobe"
+path = "src/bin/stitchprobe.rs"
+
+[[bin]]
+name = "blockprobe"
+path = "src/bin/blockprobe.rs"
+
+[[bin]]
+name = "mksynth"
+path = "src/bin/mksynth.rs"
+
+[dependencies]
+v2l-core = { path = "../core" }
+anyhow = { workspace = true }
+image = { workspace = true }
+
+[build-dependencies]
+cc = "1"

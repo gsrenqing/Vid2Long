@@ -1,0 +1,19 @@
+# v2.0 构建配置
+#
+# 为什么必须设 target-dir（详见 docs/DECISIONS.md 的 D6）：
+# MSYS2 MinGW-w64 的 dlltool.exe 按 ANSI 代码页解释命令行路径参数。项目位于中文路径时，
+# cargo 要为 windows-sys / parking_lot_core 生成的 kernel32.dll_imports.lib 路径会被
+# dlltool 读成乱码而创建失败，编译中止。因此中间产物必须落在纯 ASCII 目录；
+# 源码仍留在原中文目录（rustc 自身用 Unicode API 读写源文件，不受影响）。
+#
+# 作用范围：这里只管「编译中间产物」。与成品 exe 运行时能放在哪、能读写哪种路径
+# 无关——成品必须支持任意 Unicode 路径（见 DECISIONS D17，已实测）。
+#
+# 换机器不用改这一行：环境变量 CARGO_TARGET_DIR 优先级高于本项（force 默认 false），
+# 或者直接用 tools\build.ps1（自动挑 ASCII 盘、自动找 MSYS2、校验 ASCII）。
+#
+# cargo 会从子目录向上查找 .cargo/config.toml，所以 v2.0 下所有 crate
+# （含 gate0 与将来的 workspace 成员）共用这一份。
+
+[build]
+target-dir = "D:\\rust-build\\v2long"
