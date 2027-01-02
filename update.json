@@ -1,7 +1,7 @@
 {
-  "version": "2.6.8",
-  "url": "https://gitee.com/oldnewbie/Vid2Long/releases/download/v2.6.8/Vid2Long-2.6.8.exe",
-  "notes": "v2.6.8（整顿刷新）：目录与版本单一来源；关于窗删掉黄标准文字、恢复「༺格桑仁青༻」两个藏文翅膀并做垂直居中、落款日期自动生成、检查更新按钮与状态文字同排贴底；更新器新增 sha256/size 校验、版本号与下载地址白名单、替换失败自动回滚；发布附件脚本化。拼接内核与 v2.6.8 一致。",
-  "sha256": "b189c839a9747a2ba9c9b469192bdf61c0adeb11f7dc35ecc3ca8dc01b52dbb1",
-  "size": 17443328
+  "version": "2.7.0",
+  "url": "https://gitee.com/oldnewbie/Vid2Long/releases/download/v2.7.0/Vid2Long.exe",
+  "notes": "v2.7.0：修订4 根治纵向罩黑（取行窗口放宽到 700 行，不再用劣化帧占位）；横滚尾部「同一片底色被反复推进」改为压缩为 1 行并按来源补满，18:00 之后不再出现深色空白；拼接结果界面新增分段交互（点选跳转、框选分界、整段删除/换位、Ctrl+Z 撤销）；成品文件名不再挂版本号。",
+  "sha256": "e13e84fd30fab66b473fe908c4b2040b3e057f5c34f3c01248b6e39fa77a0c65",
+  "size": 17487360
 }
